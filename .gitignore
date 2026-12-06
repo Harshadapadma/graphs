@@ -1,0 +1,15 @@
+venv/
+__pycache__/
+*.pyc
+
+*.pdf
+*.xlsx
+.claude/
+
+# Project-specific
+cache/
+*.zip
+.DS_Store
+.claude/
+*.pdf
+*.xlsx
