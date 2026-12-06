@@ -7,9 +7,10 @@ __pycache__/
 .claude/
 
 # Project-specific
-cache/
+cache/*
 *.zip
 .DS_Store
 .claude/
 *.pdf
 *.xlsx
+!cache/nifty_close.csv

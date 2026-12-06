@@ -90,9 +90,9 @@ def render(pe_ratio: float = 22.0) -> None:
             st.markdown(
                 f"```\n{exc}\n```\n\n"
                 "**Quick fixes:**\n"
-                "1. Place `india_10y_bond_yield_seed.csv` in `data/seed/`\n"
-                "2. Check internet connectivity\n"
-                "3. Hit **R** to rerun\n"
+                "1. Confirm `cache/nifty_close.csv` is present in the deployed repository.\n"
+                "2. Run **Update Market Data** from the GitHub Actions tab and check that it completes its commit step.\n"
+                "3. Rerun the app after the data file is committed.\n"
             )
             return
         except Exception:

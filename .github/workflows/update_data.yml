@@ -2,7 +2,7 @@ name: Update Market Data
 
 on:
   schedule:
-    - cron: '30 12 * * 1-5'
+    - cron: '30 12 * * 1-5' # Mon-Fri 18:00 IST, after EOD data publication
   workflow_dispatch:
 
 permissions:
@@ -45,11 +45,13 @@ jobs:
         run: python scripts/compute_breadth.py
 
       - name: Commit and push changes
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          git add data/live/ cache/
+          git add -f data/live/
+          if [ -d cache ]; then git add -f cache/; fi
 
           if git diff --staged --quiet; then
             echo "No changes to commit"
