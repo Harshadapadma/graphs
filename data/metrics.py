@@ -37,6 +37,14 @@ def align_and_compute(
     df.sort_index(inplace=True)
     df = df.ffill(limit=5).dropna()
 
+    # Missing cache files or non-overlapping source histories should produce
+    # an empty result that the caller can report, never an iloc[-1] traceback.
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "bond_yield", "nifty_close", "nifty_pe", "earnings_yield",
+            "yield_gap", "yield_gap_ma20", "yield_gap_std20",
+        ], index=pd.DatetimeIndex([], name="date"), dtype=float)
+
     # ── 2. Attach PE ──────────────────────────────────────────────────────────
     if isinstance(pe, pd.Series) and not pe.empty:
         pe_s = pe.copy()
@@ -76,6 +84,8 @@ def compute_metrics(bond_yield, nifty_close, pe_ratio=22.0):
 
 
 def get_summary_stats(df: pd.DataFrame) -> dict:
+    if df.empty:
+        raise RuntimeError("Bond and Nifty histories have no overlapping data yet.")
     last = df.iloc[-1]
     return {
         "latest_bond_yield":     round(float(last["bond_yield"]),     3),

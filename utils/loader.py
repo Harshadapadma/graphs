@@ -51,7 +51,25 @@ def load_all(
     pe_series, pe_status = load_pe_history(start_date)
     data_status["Nifty PE (daily)"] = pe_status
 
+    missing = [
+        name for name, series in (("Bond Yield", bond), ("Nifty 50 close", nifty))
+        if series.empty
+    ]
+    if missing:
+        details = "; ".join(
+            f"{name}: {data_status.get(name, {}).get('message', 'no cached data')}"
+            for name in missing
+        )
+        raise RuntimeError(
+            "Yield Gap data is missing: " + details +
+            ". The scheduled GitHub updater will refresh it; check the Actions tab if it stays missing."
+        )
+
     df    = align_and_compute(bond, nifty, pe=pe_series)
+    if df.empty:
+        raise RuntimeError(
+            "Bond and Nifty data loaded, but there are no matching dates to calculate Yield Gap."
+        )
     stats = get_summary_stats(df)
 
     return df, stats, data_status
