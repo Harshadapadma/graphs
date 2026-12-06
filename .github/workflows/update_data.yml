@@ -2,9 +2,7 @@ name: Update Market Data
 
 on:
   schedule:
-    
-  - cron: '0 9 * * 1-5'    # Mon-Fri 09:00 UTC = 14:30 IST
-  - cron: '30 12 * * 1-5' # Mon-Fri 12:30 UTC = 18:00 IST, after EOD data publication
+    - cron: '30 12 * * 1-5'
   workflow_dispatch:
 
 permissions:
