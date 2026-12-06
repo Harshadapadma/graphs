@@ -30,6 +30,8 @@ jobs:
           pip install pandas requests yfinance curl_cffi beautifulsoup4 lxml
 
       - name: Update bond yield + Nifty PE + Nifty close
+        id: yield-gap-update
+        continue-on-error: true
         run: python scripts/update_live_data.py
 
       - name: Update PE/PB valuation (6 indices)
@@ -43,6 +45,14 @@ jobs:
 
       - name: Compute breadth series and save result CSV
         run: python scripts/compute_breadth.py
+
+      - name: Report Yield Gap refresh status
+        if: always()
+        run: |
+          if [ "${{ steps.yield-gap-update.outcome }}" != "success" ]; then
+            echo "::error::Yield Gap data did not refresh; inspect the bond/Nifty source logs above."
+            exit 1
+          fi
 
       - name: Commit and push changes
         if: always()

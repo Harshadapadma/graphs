@@ -310,19 +310,50 @@ def _live_bond_investing_com() -> float | None:
 def _live_bond_stooq() -> float | None:
     """Stooq.com — India 10Y bond yield daily CSV (most recent close)."""
     try:
-        r = _S.get("https://stooq.com/q/d/l/?s=10inbnd.b&i=d", timeout=15)
-        if r.status_code != 200 or "Date" not in r.text:
+        history = _fetch_bond_stooq_history()
+        if history.empty:
             return None
-        df = pd.read_csv(io.StringIO(r.text), parse_dates=["Date"], index_col="Date")
-        if df.empty or "Close" not in df.columns:
-            return None
-        v = float(df["Close"].dropna().iloc[-1])
+        v = float(history.iloc[-1])
         if _yield_valid(v):
             logger.info("Stooq bond: %.3f%%", v)
             return v
     except Exception as exc:
         logger.debug("Stooq bond: %s", exc)
     return None
+
+
+def _fetch_bond_stooq_history() -> pd.Series:
+    """Read Stooq's full daily series so missed bond dates can be backfilled."""
+    try:
+        r = _S.get("https://stooq.com/q/d/l/?s=10inbnd.b&i=d", timeout=15)
+        if r.status_code != 200 or "Date" not in r.text:
+            return pd.Series(dtype=float, name="bond_yield")
+        df = pd.read_csv(io.StringIO(r.text), parse_dates=["Date"], index_col="Date")
+        if df.empty or "Close" not in df.columns:
+            return pd.Series(dtype=float, name="bond_yield")
+        values = pd.to_numeric(df["Close"], errors="coerce").dropna()
+        values = _clean(values, "bond_yield")
+        return values[values.between(3.0, 15.0)]
+    except Exception as exc:
+        logger.debug("Stooq bond history: %s", exc)
+        return pd.Series(dtype=float, name="bond_yield")
+
+
+def _merge_live_rows(path: Path, value_col: str, rows: pd.Series) -> int:
+    """Append only missing dated rows to a live CSV; preserve existing values."""
+    if rows.empty:
+        return 0
+    existing = _read_live_csv(path, value_col)
+    rows = _clean(rows, value_col)
+    rows = rows[~rows.index.isin(existing.index)]
+    if rows.empty:
+        return 0
+    merged = pd.concat([existing, rows]).sort_index()
+    merged = merged[~merged.index.duplicated(keep="last")]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    merged.rename(value_col).rename_axis("date").to_csv(path, header=True, date_format="%Y-%m-%d")
+    logger.info("Backfilled %d missing %s rows into %s", len(rows), value_col, path.name)
+    return len(rows)
 
 
 def _live_bond_yfinance() -> float | None:
@@ -541,9 +572,23 @@ def fetch_bond_yield(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
     historical = historical[~historical.index.duplicated(keep="last")].sort_index()
     historical = _clean(historical, "bond_yield")
 
+    # Stooq provides a daily history, not only a latest quote. Use it to fill
+    # dates missing from the supplied seed/live CSVs without replacing existing
+    # values. This repairs gaps after a missed or failed scheduled run.
+    stooq_history = _fetch_bond_stooq_history()
+    if not stooq_history.empty:
+        missing_bond_days = stooq_history[~stooq_history.index.isin(historical.index)]
+        added = _merge_live_rows(BOND_LIVE, "yield", missing_bond_days)
+        if added:
+            historical = pd.concat([historical, missing_bond_days]).sort_index()
+            historical = historical[~historical.index.duplicated(keep="last")]
+            source_parts.append(f"Stooq gap-fill(+{added}d)")
+
     # ── 3. ALWAYS fetch today's live value on every app open ──────────────────
     live_val, live_src = _fetch_live_bond_value()
-    live_ok = live_val is not None
+    # FRED's India 10Y series is monthly; writing its last observation under
+    # today's date would manufacture daily values and hide a stale feed.
+    live_ok = live_val is not None and live_src != "FRED"
 
     if live_ok:
         _upsert_live_csv(BOND_LIVE, "yield", today, live_val)
@@ -553,7 +598,7 @@ def fetch_bond_yield(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
         logger.info("Bond yield %s: %.4f%% via %s", today, live_val, live_src)
     else:
         source_parts.append("LIVE(failed→last_known)")
-        logger.warning("All live bond sources failed — showing last known value")
+        logger.warning("No daily live bond source — showing last known value")
 
     # ── 4. Filter to requested start date ─────────────────────────────────────
     combined = historical[historical.index >= pd.Timestamp(start_date)]
@@ -642,6 +687,25 @@ def fetch_nifty(period: str = "max") -> tuple[pd.Series, dict]:
         except Exception as exc:
             logger.debug("Stooq Nifty: %s", exc)
 
+    # The Yield Gap updater must recover missed Nifty dates from the same NSE
+    # archive source used elsewhere in this project. Run this tail check even
+    # when Yahoo returned something, because it may have returned only part of
+    # the missing range.
+    archive_rows = pd.Series(dtype=float, name="nifty_close")
+    try:
+        from data.index_store import _fetch_nse_archive_days
+
+        archive_start = today - timedelta(days=14)
+        if cached is not None and not cached.empty:
+            archive_start = max(archive_start, cached.index[-1].date() - timedelta(days=7))
+        archive_rows = _fetch_nse_archive_days("NIFTY 50", archive_start, today)
+        if not archive_rows.empty:
+            recent = pd.concat([recent, archive_rows]) if recent is not None else archive_rows
+            recent = recent[~recent.index.duplicated(keep="last")].sort_index()
+            live_src = f"{live_src} + NSE archive".strip(" +")
+    except Exception as exc:
+        logger.warning("NSE archive Nifty fallback: %s", exc)
+
     # ── 3. Merge cache + recent ────────────────────────────────────────────────
     if cached is not None and recent is not None and not recent.empty:
         merged = pd.concat([cached, recent])
@@ -682,14 +746,16 @@ def fetch_nifty(period: str = "max") -> tuple[pd.Series, dict]:
         logger.warning("Nifty cache save: %s", exc)
 
     today_val = float(series.iloc[-1])
+    latest_date = series.index[-1].date()
+    live_ok = live_src != "cache_only" and (today - latest_date).days <= 5
     return series, {
         "source":      live_src,
         "today_value": today_val,
-        "live_ok":     live_src != "cache_only",
+        "live_ok":     live_ok,
         "success":     True,
         "message": (
-            f"{'✅' if live_src != 'cache_only' else '⚠️'} {len(series)} rows | "
-            f"{series.index[0].date()} → {series.index[-1].date()} | "
+            f"{'✅' if live_ok else '⚠️'} {len(series)} rows | "
+            f"{series.index[0].date()} → {latest_date} | "
             f"latest={today_val:,.0f}"
         ),
     }
@@ -786,7 +852,6 @@ def fetch_pe_history(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
       3. NSE archive per-day (last 30 days, parallelised)
     """
     today           = _today_ist()
-    SENTINEL_DAYS   = 30   # skip dates with sentinel=-1.0 for this many days
     LOOKBACK_DAYS   = 30   # only fetch last N days on normal app loads
 
     # ── 1. Load existing live CSV (may have sentinel rows: pe == -1.0) ────────
@@ -805,11 +870,6 @@ def fetch_pe_history(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
             logger.warning("PE history CSV read: %s", exc)
 
     real_known = {d: v for d, v in existing_raw.items() if v > 0}
-    skip_dates = {
-        d for d, v in existing_raw.items()
-        if v < 0 and (today - d).days <= SENTINEL_DAYS
-    }
-
     # ── 2. Load all seed PE CSVs ──────────────────────────────────────────────
     seed_pe  = _load_pe_seed_csv()
     has_seed = len(seed_pe) > 0
@@ -817,14 +877,28 @@ def fetch_pe_history(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
 
     # ── 3. Determine which dates still need fetching ──────────────────────────
     lookback_start = today - timedelta(days=LOOKBACK_DAYS)
-    all_weekdays   = [
-        lookback_start + timedelta(days=i)
-        for i in range((today - lookback_start).days + 1)
-        if (lookback_start + timedelta(days=i)).weekday() < 5
-    ]
+    # Use actual Nifty closes to identify trading days. This avoids requesting
+    # NSE PE archives on weekends/holidays and lets old failed sentinels retry
+    # as soon as the next scheduled update runs.
+    trading_dates: set[date] = set()
+    try:
+        nifty_calendar = load_cache(NIFTY_CACHE)
+        if nifty_calendar is not None and not nifty_calendar.empty:
+            trading_dates = {
+                ts.date() for ts in nifty_calendar.index
+                if lookback_start <= ts.date() <= today
+            }
+    except Exception as exc:
+        logger.warning("Could not load Nifty trading calendar for PE refresh: %s", exc)
+    if not trading_dates:
+        trading_dates = {
+            lookback_start + timedelta(days=i)
+            for i in range((today - lookback_start).days + 1)
+            if (lookback_start + timedelta(days=i)).weekday() < 5
+        }
     to_fetch = [
-        d for d in all_weekdays
-        if d not in all_real and d not in skip_dates and d <= today
+        d for d in sorted(trading_dates)
+        if d not in all_real and d <= today
     ]
 
     fetched: dict[date, float] = {}
@@ -885,6 +959,12 @@ def fetch_pe_history(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
     d0     = valid.index[0].date() if not valid.empty else None
     d1     = valid.index[-1].date() if not valid.empty else None
     n_real = len(combined_real)
+    latest_pe_date = max(combined_real) if combined_real else None
+    latest_nifty_date = max(trading_dates) if trading_dates else None
+    pe_current = (
+        latest_nifty_date is None
+        or (latest_pe_date is not None and latest_pe_date >= latest_nifty_date)
+    )
 
     src_parts = []
     if has_seed:
@@ -897,9 +977,14 @@ def fetch_pe_history(start_date: str = "2006-01-01") -> tuple[pd.Series, dict]:
 
     return s, {
         "source":   src,
-        "success":  True,
+        "success":  pe_current,
         "has_seed": has_seed,
-        "message":  f"✅ {src} | {n_real} rows | {d0} → {d1}",
+        "latest_observation": str(latest_pe_date) if latest_pe_date else None,
+        "latest_nifty_trade": str(latest_nifty_date) if latest_nifty_date else None,
+        "message":  (
+            f"{'✅' if pe_current else '⚠️'} {src} | {n_real} real rows | "
+            f"PE through {latest_pe_date}; latest Nifty trade {latest_nifty_date}"
+        ),
     }
 
 
