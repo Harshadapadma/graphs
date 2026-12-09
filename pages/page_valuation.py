@@ -103,7 +103,8 @@ def _card_html(key: str, df: pd.DataFrame) -> str:
 
 
 def _chart(key: str, df: pd.DataFrame, metric: str,
-           start: date | None = None, end: date | None = None):
+           start: date | None = None, end: date | None = None,
+           monthly_ticks: bool = False):
     import plotly.graph_objects as go
 
     history = df[metric].dropna()
@@ -142,13 +143,16 @@ def _chart(key: str, df: pd.DataFrame, metric: str,
             showarrow=False, font=dict(color="#0D1117", size=10),
             bgcolor="rgba(255,255,255,0.85)", borderpad=2,
         )
+    xaxis = dict(showgrid=False, rangeslider=dict(visible=False))
+    if monthly_ticks:
+        xaxis.update(dtick="M1", tickformat="%b", ticklabelmode="period")
     fig.update_layout(
         height=430, margin=dict(l=10, r=130, t=30, b=10),
         paper_bgcolor="#0D1117", plot_bgcolor="#0D1117",
         font=dict(color="#C9D1D9", family="Inter"),
         hoverlabel=dict(bgcolor="#0D1117", bordercolor="#C9D1D9",
                         font=dict(color="#FFFFFF")),
-        xaxis=dict(showgrid=False, rangeslider=dict(visible=False)),
+        xaxis=xaxis,
         yaxis=dict(gridcolor="rgba(255,255,255,0.08)", title=metric.upper(),
                    range=[qs[0]["lo"], qs[-1]["hi"]] if qs else None),
         showlegend=False, hovermode="x unified",
@@ -222,7 +226,10 @@ def render() -> None:
                        key="val_idx")
     metric = c2.radio("Metric", ["pe", "pb"], format_func=str.upper, horizontal=True,
                       key="val_metric")
-    period = c3.selectbox("Chart period", ["MAX", "10 years", "5 years", "3 years", "1 year", "Custom"],
+    period = c3.selectbox("Chart period", [
+        "MAX", "10 years", "5 years", "3 years", "1 year",
+        "6 months", "3 months", "1 month", "Custom",
+    ],
                           key="val_period")
     df = data[key]
     if df.empty or df[metric].dropna().empty:
@@ -231,7 +238,6 @@ def render() -> None:
     end = df.index.max().date()
     start = None
     if period != "MAX":
-        years = {"10 years": 10, "5 years": 5, "3 years": 3, "1 year": 1}
         if period == "Custom":
             first = df.index.min().date()
             selected = st.date_input("Custom chart dates", value=(max(first, end - pd.Timedelta(days=365)), end),
@@ -244,11 +250,23 @@ def render() -> None:
             # Normalize both bounds to Python dates before choosing the later
             # one. Comparing ordinals avoids pandas Timestamp/date coercion.
             first_date = pd.Timestamp(df.index.min()).date()
-            period_start = (pd.Timestamp(end) - pd.DateOffset(years=years[period])).date()
+            offsets = {
+                "10 years": pd.DateOffset(years=10),
+                "5 years": pd.DateOffset(years=5),
+                "3 years": pd.DateOffset(years=3),
+                "1 year": pd.DateOffset(years=1),
+                "6 months": pd.DateOffset(months=6),
+                "3 months": pd.DateOffset(months=3),
+                "1 month": pd.DateOffset(months=1),
+            }
+            period_start = (pd.Timestamp(end) - offsets[period]).date()
             start = (first_date if first_date.toordinal() > period_start.toordinal()
                      else period_start)
     st.caption("The selected period changes the chart view; quintile ranges always use the full available history.")
-    st.plotly_chart(_chart(key, df, metric, start=start, end=end), use_container_width=True)
+    st.plotly_chart(
+        _chart(key, df, metric, start=start, end=end, monthly_ticks=period == "1 year"),
+        use_container_width=True,
+    )
 
     with st.expander("Raw daily data"):
         st.dataframe(df.sort_index(ascending=False).rename(
