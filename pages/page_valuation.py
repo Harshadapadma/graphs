@@ -1,14 +1,13 @@
 """
 pages/page_valuation.py
 ───────────────────────
-Valuation Quintiles — PE & PB history (2000 → today, or from index start)
+Valuation Quintiles — PE history (2000 → today, or from index start)
 split into 5 equal-count buckets for:
   Nifty 50 · Nifty Next 50 · Nifty Midcap 150 ·
   Nifty Smallcap 250 · Nifty Microcap 250 · Nifty 500
 
-Layout mirrors the Google-Sheet screenshot: a header (Current PE / Current PB)
-and a Q1…Q5 table (PE range, PB range) per index, with the quintile the index
-is in right now highlighted.
+Layout mirrors the Google-Sheet screenshot: a Current PE header and a Q1…Q5
+table of PE ranges per index, with today's quintile highlighted.
 """
 from __future__ import annotations
 
@@ -67,36 +66,29 @@ def _card_html(key: str, df: pd.DataFrame) -> str:
         return (f"<div class='vq-card'><div class='vq-head'><div class='vq-name'>{label}</div></div>"
                 f"<div class='vq-na'>No data cached yet — press <b>Download full history</b>.</div></div>")
 
-    pe, pb = df["pe"].dropna(), df["pb"].dropna()
+    pe = df["pe"].dropna()
     cur_pe = float(pe.iloc[-1]) if len(pe) else float("nan")
-    cur_pb = float(pb.iloc[-1]) if len(pb) else float("nan")
-    q_pe, q_pb = compute_quintiles(pe), compute_quintiles(pb)
-    now_pe, now_pb = _bucket(cur_pe, q_pe), _bucket(cur_pb, q_pb)
+    q_pe = compute_quintiles(pe)
+    now_pe = _bucket(cur_pe, q_pe)
 
     rows = ""
     for i in range(5):
         pe_txt = _fmt(q_pe[i]["lo"], q_pe[i]["hi"]) if q_pe else "—"
-        pb_txt = _fmt(q_pb[i]["lo"], q_pb[i]["hi"]) if q_pb else "—"
         hl_pe = "outline:2px solid #fff;outline-offset:-2px;font-weight:700;" if now_pe == i + 1 else ""
-        hl_pb = "outline:2px solid #fff;outline-offset:-2px;font-weight:700;" if now_pb == i + 1 else ""
         c = QUINTILE_COLORS[i]
         pe_now = now_pe == i + 1
-        pb_now = now_pb == i + 1
-        current = "current" if pe_now or pb_now else ""
-        markers = ("<span class='today'>TODAY</span>" if pe_now or pb_now else "")
+        current = "current" if pe_now else ""
+        markers = "<span class='today'>TODAY</span>" if pe_now else ""
         pe_marker = " <span class='today-value'>PE TODAY</span>" if pe_now else ""
-        pb_marker = " <span class='today-value'>PB TODAY</span>" if pb_now else ""
         rows += (f"<tr class='{current}'><td class='ql' style='background:{c}'>{QUINTILE_LABELS[i]}{markers}</td>"
-                 f"<td style='background:{c};{hl_pe}'>{pe_txt}{pe_marker}</td>"
-                 f"<td style='background:{c};{hl_pb}'>{pb_txt}{pb_marker}</td></tr>")
+                 f"<td style='background:{c};{hl_pe}'>{pe_txt}{pe_marker}</td></tr>")
 
     d0, d1 = df.index.min().date(), df.index.max().date()
     return (
         f"<div class='vq-card'>"
         f"<div class='vq-head'><div class='vq-name'>{label}</div>"
-        f"<div class='vq-cur'><div class='t'>Current PE</div><div class='v'>{cur_pe:.2f}</div></div>"
-        f"<div class='vq-cur'><div class='t'>Current PB</div><div class='v'>{cur_pb:.2f}</div></div></div>"
-        f"<table class='vq-tbl'><tr><th>Quintiles</th><th>PE Range</th><th>PB Range</th></tr>{rows}</table>"
+        f"<div class='vq-cur'><div class='t'>Current PE</div><div class='v'>{cur_pe:.2f}</div></div></div>"
+        f"<table class='vq-tbl'><tr><th>Quintiles</th><th>PE Range</th></tr>{rows}</table>"
         f"<div class='vq-foot'>{len(df):,} daily readings · {d0:%d %b %Y} → {d1:%d %b %Y}</div>"
         f"</div>"
     )
@@ -171,7 +163,11 @@ def _show_status(results: list[dict]) -> None:
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _load_all(stamp: float) -> dict[str, pd.DataFrame]:
-    return {k: load_valuation(k) for k in INDICES}
+    data = {k: load_valuation(k) for k in INDICES}
+    cutoff = pd.Timestamp("2021-09-01")
+    for key in ("midcap150", "smallcap250", "microcap250"):
+        data[key] = data[key].loc[data[key].index >= cutoff].copy()
+    return data
 
 
 def _stamp() -> float:
@@ -184,7 +180,7 @@ def render() -> None:
     st.markdown(_CSS, unsafe_allow_html=True)
     st.markdown(
         "<div class='pg-header'><span class='pg-title'>Valuation Quintiles</span>"
-        "<span class='pg-sub'>Daily PE &amp; PB · 2000 → today (or index start) · "
+        "<span class='pg-sub'>Daily PE · 2000 → today (or index start) · "
         "Q1 = cheapest 20% of days, Q5 = most expensive 20%</span></div>",
         unsafe_allow_html=True,
     )
@@ -193,13 +189,13 @@ def render() -> None:
     b1, b2, _ = st.columns([1, 1.3, 4])
     if b1.button("🔄 Refresh latest", use_container_width=True, key="val_refresh",
                  help="Fetch only the days missing since the last update"):
-        with st.spinner("Fetching latest PE/PB online…"):
+        with st.spinner("Fetching latest PE online…"):
             res = update_latest_only()
         _load_all.clear()
         _show_status(res)
     if b2.button("⬇️ Download full history", use_container_width=True, key="val_full",
                  help="Re-download everything from 2000 for all 6 indices (takes a few minutes)"):
-        with st.spinner("Downloading full PE/PB history from niftyindices.com … (a few minutes)"):
+        with st.spinner("Downloading full PE history from niftyindices.com … (a few minutes)"):
             res = update_all(full=True)
         _load_all.clear()
         _show_status(res)
@@ -221,18 +217,16 @@ def render() -> None:
 
     # ── Drill-down chart ──────────────────────────────────────────────────────
     st.markdown("---")
-    c1, c2, c3 = st.columns([2, 1, 2])
+    c1, c2 = st.columns([2, 2])
     key = c1.selectbox("Index", list(INDICES), format_func=lambda k: INDICES[k]["label"],
                        key="val_idx")
-    metric = c2.radio("Metric", ["pe", "pb"], format_func=str.upper, horizontal=True,
-                      key="val_metric")
-    period = c3.selectbox("Chart period", [
+    period = c2.selectbox("Chart period", [
         "MAX", "10 years", "5 years", "3 years", "1 year",
         "6 months", "3 months", "1 month", "Custom",
     ],
                           key="val_period")
     df = data[key]
-    if df.empty or df[metric].dropna().empty:
+    if df.empty or df["pe"].dropna().empty:
         st.info("No data cached for this index yet.")
         return
     end = df.index.max().date()
@@ -264,10 +258,10 @@ def render() -> None:
                      else period_start)
     st.caption("The selected period changes the chart view; quintile ranges always use the full available history.")
     st.plotly_chart(
-        _chart(key, df, metric, start=start, end=end, monthly_ticks=period == "1 year"),
+        _chart(key, df, "pe", start=start, end=end, monthly_ticks=period == "1 year"),
         use_container_width=True,
     )
 
     with st.expander("Raw daily data"):
-        st.dataframe(df.sort_index(ascending=False).rename(
-            columns={"pe": "PE", "pb": "PB", "dy": "Div Yield %"}), use_container_width=True)
+        st.dataframe(df[["pe", "dy"]].sort_index(ascending=False).rename(
+            columns={"pe": "PE", "dy": "Div Yield %"}), use_container_width=True)
